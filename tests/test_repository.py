@@ -1,0 +1,91 @@
+from pathlib import Path
+
+from rental_eval.models import Choice, FieldDefinition, FieldKind, RentalListing, StudyConfig
+from rental_eval.repository import EvaluationRepository
+from rental_eval.studies import StudyBuilder
+
+
+def study_package():
+    listings = [
+        RentalListing(
+            id=identifier,
+            city="Austin",
+            state="TX",
+            fields={"price": price},
+            provenance={"price": "observed"},
+        )
+        for identifier, price in [("a", 1500), ("b", 1700), ("c", 1900)]
+    ]
+    config = StudyConfig(
+        slug="pilot",
+        title="Pilot",
+        prompt="Choose the better home.",
+        city="Austin",
+        candidate_count=3,
+        comparisons_per_participant=3,
+        random_seed=5,
+        display_fields=[FieldDefinition(key="price", label="Rent", kind=FieldKind.currency)],
+    )
+    return StudyBuilder().build(config, listings)
+
+
+def test_repository_round_trips_study_and_resumes_participant(tmp_path: Path):
+    repository = EvaluationRepository(f"sqlite:///{tmp_path / 'eval.db'}")
+    repository.create_schema()
+    repository.save_study(study_package())
+
+    participant = repository.start_participant("pilot", participant_id="person-1")
+    resumed = repository.start_participant("pilot", participant_id="person-1")
+
+    assert repository.get_study("pilot").prompt == "Choose the better home."
+    assert participant.id == resumed.id == "person-1"
+    assert len(participant.assignments) == 3
+    assert participant.assignments == resumed.assignments
+
+
+def test_submission_is_idempotent_and_progress_is_durable(tmp_path: Path):
+    repository = EvaluationRepository(f"sqlite:///{tmp_path / 'eval.db'}")
+    repository.create_schema()
+    repository.save_study(study_package())
+    participant = repository.start_participant("pilot", participant_id="person-1")
+    first = participant.assignments[0]
+
+    repository.submit_choice("person-1", first.sequence, Choice.left)
+    repository.submit_choice("person-1", first.sequence, Choice.left)
+    progress = repository.get_progress("person-1")
+
+    assert progress.completed == 1
+    assert progress.total == 3
+    assert repository.next_assignment("person-1").sequence == 1
+    judgments = repository.get_judgments("pilot")
+    assert judgments[0].winner_id == first.left_listing_id
+    assert judgments[0].loser_id == first.right_listing_id
+
+
+def test_conflicting_duplicate_submission_is_rejected(tmp_path: Path):
+    repository = EvaluationRepository(f"sqlite:///{tmp_path / 'eval.db'}")
+    repository.create_schema()
+    repository.save_study(study_package())
+    assignment = repository.start_participant("pilot", participant_id="person-1").assignments[0]
+    repository.submit_choice("person-1", assignment.sequence, Choice.left)
+
+    try:
+        repository.submit_choice("person-1", assignment.sequence, Choice.right)
+    except ValueError as exc:
+        assert "already" in str(exc).lower()
+    else:
+        raise AssertionError("Expected conflicting duplicate to be rejected")
+
+
+def test_cannot_decide_becomes_abstention(tmp_path: Path):
+    repository = EvaluationRepository(f"sqlite:///{tmp_path / 'eval.db'}")
+    repository.create_schema()
+    repository.save_study(study_package())
+    assignment = repository.start_participant("pilot", participant_id="person-1").assignments[0]
+
+    repository.submit_choice("person-1", assignment.sequence, Choice.cannot_decide)
+    judgment = repository.get_judgments("pilot")[0]
+
+    assert judgment.winner_id is None
+    assert judgment.loser_id is None
+

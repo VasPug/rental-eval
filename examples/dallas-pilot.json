@@ -1,0 +1,22 @@
+{
+  "slug": "dallas-remote-couple-v1",
+  "title": "Dallas rental preference study",
+  "prompt": "A couple working remotely is choosing a long-term rental in Dallas. Both homes meet their hard requirements. Which home do you think they would prefer overall?",
+  "city": "Dallas",
+  "candidate_count": 20,
+  "comparisons_per_participant": 40,
+  "random_seed": 42,
+  "hard_constraints": {
+    "price": {"lte": 2500},
+    "bedrooms": {"gte": 1}
+  },
+  "display_fields": [
+    {"key": "price", "label": "Monthly rent", "kind": "currency"},
+    {"key": "bedrooms", "label": "Bedrooms", "kind": "number"},
+    {"key": "bathrooms", "label": "Bathrooms", "kind": "number"},
+    {"key": "square_feet", "label": "Square feet", "kind": "number"},
+    {"key": "amenities", "label": "Amenities", "kind": "tags"},
+    {"key": "pets_allowed", "label": "Pets allowed", "kind": "tags"}
+  ]
+}
+

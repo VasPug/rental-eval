@@ -1,0 +1,264 @@
+from __future__ import annotations
+
+import hashlib
+import uuid
+from datetime import datetime, timezone
+from typing import List, Optional
+
+from pydantic import BaseModel
+from sqlalchemy import (
+    Column,
+    DateTime,
+    ForeignKey,
+    Integer,
+    MetaData,
+    String,
+    Table,
+    Text,
+    UniqueConstraint,
+    create_engine,
+    func,
+    select,
+    update,
+)
+from sqlalchemy.engine import Engine
+
+from .models import Choice, PairAssignment, StudyPackage
+from .pairing import PairSelectionFactory
+from .ranking import Judgment
+
+metadata = MetaData()
+
+studies = Table(
+    "studies",
+    metadata,
+    Column("slug", String(100), primary_key=True),
+    Column("package_json", Text, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+)
+
+participants = Table(
+    "participants",
+    metadata,
+    Column("id", String(64), primary_key=True),
+    Column("study_slug", ForeignKey("studies.slug"), nullable=False, index=True),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("completed_at", DateTime(timezone=True), nullable=True),
+)
+
+assignments = Table(
+    "assignments",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("participant_id", ForeignKey("participants.id"), nullable=False, index=True),
+    Column("sequence", Integer, nullable=False),
+    Column("left_listing_id", String(255), nullable=False),
+    Column("right_listing_id", String(255), nullable=False),
+    Column("choice", String(32), nullable=True),
+    Column("answered_at", DateTime(timezone=True), nullable=True),
+    UniqueConstraint("participant_id", "sequence", name="uq_assignment_sequence"),
+)
+
+
+class ParticipantView(BaseModel):
+    id: str
+    study_slug: str
+    assignments: List[PairAssignment]
+
+
+class Progress(BaseModel):
+    completed: int
+    total: int
+
+
+class EvaluationRepository:
+    def __init__(self, database_url: str):
+        connect_args = {"check_same_thread": False} if database_url.startswith("sqlite") else {}
+        self.engine: Engine = create_engine(
+            database_url,
+            pool_pre_ping=True,
+            connect_args=connect_args,
+        )
+
+    def create_schema(self) -> None:
+        metadata.create_all(self.engine)
+
+    def save_study(self, package: StudyPackage) -> None:
+        payload = package.model_dump_json()
+        with self.engine.begin() as connection:
+            existing = connection.execute(
+                select(studies.c.package_json).where(studies.c.slug == package.slug)
+            ).scalar_one_or_none()
+            if existing is not None:
+                if existing != payload:
+                    raise ValueError(f"Study slug {package.slug!r} already exists with different content")
+                return
+            connection.execute(
+                studies.insert().values(
+                    slug=package.slug,
+                    package_json=payload,
+                    created_at=datetime.now(timezone.utc),
+                )
+            )
+
+    def get_study(self, slug: str) -> StudyPackage:
+        with self.engine.connect() as connection:
+            payload = connection.execute(
+                select(studies.c.package_json).where(studies.c.slug == slug)
+            ).scalar_one_or_none()
+        if payload is None:
+            raise KeyError(f"Unknown study: {slug}")
+        return StudyPackage.model_validate_json(payload)
+
+    def list_studies(self) -> List[str]:
+        with self.engine.connect() as connection:
+            return list(connection.execute(select(studies.c.slug).order_by(studies.c.slug)).scalars())
+
+    def start_participant(self, study_slug: str, participant_id: Optional[str] = None) -> ParticipantView:
+        participant_id = participant_id or uuid.uuid4().hex
+        package = self.get_study(study_slug)
+        with self.engine.begin() as connection:
+            existing_study = connection.execute(
+                select(participants.c.study_slug).where(participants.c.id == participant_id)
+            ).scalar_one_or_none()
+            if existing_study is not None and existing_study != study_slug:
+                raise ValueError("Participant token belongs to another study")
+            if existing_study is None:
+                connection.execute(
+                    participants.insert().values(
+                        id=participant_id,
+                        study_slug=study_slug,
+                        created_at=datetime.now(timezone.utc),
+                    )
+                )
+                digest = hashlib.sha256(participant_id.encode("utf-8")).digest()
+                participant_seed = package.config.random_seed + int.from_bytes(digest[:4], "big")
+                pairs = PairSelectionFactory.create("balanced").select(
+                    [listing.id for listing in package.listings],
+                    package.config.comparisons_per_participant,
+                    participant_seed,
+                )
+                connection.execute(
+                    assignments.insert(),
+                    [
+                        {
+                            "participant_id": participant_id,
+                            "sequence": pair.sequence,
+                            "left_listing_id": pair.left_listing_id,
+                            "right_listing_id": pair.right_listing_id,
+                        }
+                        for pair in pairs
+                    ],
+                )
+
+            rows = connection.execute(
+                select(
+                    assignments.c.sequence,
+                    assignments.c.left_listing_id,
+                    assignments.c.right_listing_id,
+                )
+                .where(assignments.c.participant_id == participant_id)
+                .order_by(assignments.c.sequence)
+            ).mappings()
+            pair_views = [PairAssignment.model_validate(row) for row in rows]
+        return ParticipantView(id=participant_id, study_slug=study_slug, assignments=pair_views)
+
+    def submit_choice(self, participant_id: str, sequence: int, choice: Choice) -> None:
+        choice_value = choice.value if isinstance(choice, Choice) else Choice(choice).value
+        with self.engine.begin() as connection:
+            row = connection.execute(
+                select(assignments.c.choice).where(
+                    assignments.c.participant_id == participant_id,
+                    assignments.c.sequence == sequence,
+                )
+            ).scalar_one_or_none()
+            if row is not None:
+                if row == choice_value:
+                    return
+                raise ValueError("This comparison was already answered")
+            result = connection.execute(
+                update(assignments)
+                .where(
+                    assignments.c.participant_id == participant_id,
+                    assignments.c.sequence == sequence,
+                    assignments.c.choice.is_(None),
+                )
+                .values(choice=choice_value, answered_at=datetime.now(timezone.utc))
+            )
+            if result.rowcount != 1:
+                raise KeyError("Unknown participant comparison")
+            remaining = connection.execute(
+                select(func.count())
+                .select_from(assignments)
+                .where(assignments.c.participant_id == participant_id, assignments.c.choice.is_(None))
+            ).scalar_one()
+            if remaining == 0:
+                connection.execute(
+                    update(participants)
+                    .where(participants.c.id == participant_id)
+                    .values(completed_at=datetime.now(timezone.utc))
+                )
+
+    def next_assignment(self, participant_id: str) -> Optional[PairAssignment]:
+        with self.engine.connect() as connection:
+            row = connection.execute(
+                select(
+                    assignments.c.sequence,
+                    assignments.c.left_listing_id,
+                    assignments.c.right_listing_id,
+                )
+                .where(assignments.c.participant_id == participant_id, assignments.c.choice.is_(None))
+                .order_by(assignments.c.sequence)
+                .limit(1)
+            ).mappings().first()
+        return PairAssignment.model_validate(row) if row else None
+
+    def get_progress(self, participant_id: str) -> Progress:
+        with self.engine.connect() as connection:
+            total, completed = connection.execute(
+                select(
+                    func.count(),
+                    func.count(assignments.c.choice),
+                ).where(assignments.c.participant_id == participant_id)
+            ).one()
+        return Progress(completed=completed, total=total)
+
+    def get_judgments(self, study_slug: str) -> List[Judgment]:
+        with self.engine.connect() as connection:
+            rows = connection.execute(
+                select(
+                    assignments.c.participant_id,
+                    assignments.c.left_listing_id,
+                    assignments.c.right_listing_id,
+                    assignments.c.choice,
+                )
+                .select_from(assignments.join(participants))
+                .where(participants.c.study_slug == study_slug, assignments.c.choice.is_not(None))
+                .order_by(assignments.c.participant_id, assignments.c.sequence)
+            ).mappings()
+            judgments: List[Judgment] = []
+            for row in rows:
+                if row["choice"] == Choice.left.value:
+                    winner, loser = row["left_listing_id"], row["right_listing_id"]
+                elif row["choice"] == Choice.right.value:
+                    winner, loser = row["right_listing_id"], row["left_listing_id"]
+                else:
+                    winner, loser = None, None
+                judgments.append(
+                    Judgment(
+                        winner_id=winner,
+                        loser_id=loser,
+                        participant_id=row["participant_id"],
+                    )
+                )
+        return judgments
+
+    def participant_ids(self, study_slug: str) -> List[str]:
+        with self.engine.connect() as connection:
+            return list(
+                connection.execute(
+                    select(participants.c.id)
+                    .where(participants.c.study_slug == study_slug)
+                    .order_by(participants.c.created_at)
+                ).scalars()
+            )
