@@ -34,6 +34,12 @@ class RentalListing(BaseModel):
     raw: Dict[str, Any] = Field(default_factory=dict)
 
 
+class Workplace(BaseModel):
+    label: str
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+
+
 class StudyConfig(BaseModel):
     slug: str
     title: str
@@ -43,6 +49,9 @@ class StudyConfig(BaseModel):
     comparisons_per_participant: int = 40
     random_seed: int = 42
     hard_constraints: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
+    workplace: Optional[Workplace] = None
+    diversity_fields: List[str] = Field(default_factory=list)
+    diversity_tags: Dict[str, List[str]] = Field(default_factory=dict)
     display_fields: List[FieldDefinition]
 
     @field_validator("candidate_count")

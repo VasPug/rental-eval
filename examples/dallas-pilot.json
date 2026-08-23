@@ -1,22 +1,37 @@
 {
   "slug": "dallas-remote-couple-v1",
-  "title": "Dallas rental preference study",
-  "prompt": "A couple working remotely is choosing a long-term rental in Dallas. Both homes meet their hard requirements. Which home do you think they would prefer overall?",
+  "title": "Dallas commute and lifestyle preference study",
+  "prompt": "A couple is choosing a long-term rental in Dallas. One partner works three days per week near Downtown Dallas; the other works remotely. Both homes meet their budget and bedroom requirements. They prefer more space, a shorter commute, a gym, parking, and pool or outdoor access. Which home would they prefer overall?",
   "city": "Dallas",
   "candidate_count": 20,
   "comparisons_per_participant": 40,
   "random_seed": 42,
   "hard_constraints": {
     "price": {"lte": 2500},
-    "bedrooms": {"gte": 1}
+    "bedrooms": {"gte": 1},
+    "distance_to_work_miles": {"lte": 30}
+  },
+  "workplace": {
+    "label": "Downtown Dallas",
+    "latitude": 32.7767,
+    "longitude": -96.7970
+  },
+  "diversity_fields": ["price", "square_feet", "distance_to_work_miles"],
+  "diversity_tags": {
+    "amenities": ["gym", "parking", "pool", "patio/deck"]
   },
   "display_fields": [
     {"key": "price", "label": "Monthly rent", "kind": "currency"},
     {"key": "bedrooms", "label": "Bedrooms", "kind": "number"},
     {"key": "bathrooms", "label": "Bathrooms", "kind": "number"},
     {"key": "square_feet", "label": "Square feet", "kind": "number"},
+    {
+      "key": "distance_to_work_miles",
+      "label": "Approx. miles to Downtown workplace",
+      "kind": "number",
+      "help_text": "Straight-line distance; not travel time."
+    },
     {"key": "amenities", "label": "Amenities", "kind": "tags"},
     {"key": "pets_allowed", "label": "Pets allowed", "kind": "tags"}
   ]
 }
-

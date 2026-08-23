@@ -63,13 +63,22 @@ def init_db(database_url: str = typer.Option(..., envvar="DATABASE_URL")) -> Non
 def load_study(
     study_json: Path = typer.Argument(..., exists=True, readable=True),
     database_url: str = typer.Option(..., envvar="DATABASE_URL"),
+    replace: bool = typer.Option(
+        False,
+        "--replace",
+        help="Replace this slug and permanently remove its participants and responses.",
+    ),
 ) -> None:
     """Load a generated study package into the evaluation database."""
     repository = EvaluationRepository(database_url)
     repository.create_schema()
     package = StudyPackage.model_validate_json(study_json.read_text(encoding="utf-8"))
-    repository.save_study(package)
-    typer.echo(f"Loaded study {package.slug!r}")
+    if replace:
+        repository.replace_study(package)
+        typer.echo(f"Replaced study {package.slug!r}")
+    else:
+        repository.save_study(package)
+        typer.echo(f"Loaded study {package.slug!r}")
 
 
 @app.command("export-results")

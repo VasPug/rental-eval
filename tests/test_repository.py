@@ -140,3 +140,19 @@ def test_raw_assignments_preserve_orientation_choice_sequence_and_time(tmp_path:
     assert raw[0].right_listing_id == assignment.right_listing_id
     assert raw[0].choice == Choice.left
     assert raw[0].answered_at is not None
+
+
+def test_replace_study_deletes_existing_participants_and_assignments(tmp_path: Path):
+    repository = EvaluationRepository(f"sqlite:///{tmp_path / 'eval.db'}")
+    repository.create_schema()
+    original = study_package()
+    repository.save_study(original)
+    assignment = repository.start_participant("pilot", participant_id="person-1").assignments[0]
+    repository.submit_choice("person-1", assignment.sequence, Choice.left)
+    replacement = original.model_copy(update={"title": "Replacement study"})
+
+    repository.replace_study(replacement)
+
+    assert repository.get_study("pilot").title == "Replacement study"
+    assert repository.participant_ids("pilot") == []
+    assert repository.get_raw_assignments("pilot") == []

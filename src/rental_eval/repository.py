@@ -17,6 +17,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     create_engine,
+    delete,
     func,
     select,
     update,
@@ -111,6 +112,31 @@ class EvaluationRepository:
                     created_at=datetime.now(timezone.utc),
                 )
             )
+
+    def replace_study(self, package: StudyPackage) -> None:
+        """Replace a study package and discard all data collected under its slug."""
+        payload = package.model_dump_json()
+        with self.engine.begin() as connection:
+            participant_ids = select(participants.c.id).where(
+                participants.c.study_slug == package.slug
+            )
+            connection.execute(
+                delete(assignments).where(assignments.c.participant_id.in_(participant_ids))
+            )
+            connection.execute(delete(participants).where(participants.c.study_slug == package.slug))
+            result = connection.execute(
+                update(studies)
+                .where(studies.c.slug == package.slug)
+                .values(package_json=payload, created_at=datetime.now(timezone.utc))
+            )
+            if result.rowcount == 0:
+                connection.execute(
+                    studies.insert().values(
+                        slug=package.slug,
+                        package_json=payload,
+                        created_at=datetime.now(timezone.utc),
+                    )
+                )
 
     def get_study(self, slug: str) -> StudyPackage:
         with self.engine.connect() as connection:

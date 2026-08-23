@@ -107,3 +107,54 @@ def test_package_rejects_duplicate_or_wrong_count_listings():
         assert "unique" in str(exc).lower()
     else:
         raise AssertionError("Expected duplicate listings to be rejected")
+
+
+def test_builder_derives_work_distance_and_selects_diverse_candidates():
+    candidates = [
+        RentalListing(
+            id=str(index),
+            city="Dallas",
+            state="TX",
+            fields={
+                "price": 1000 + index * 250,
+                "bedrooms": 1,
+                "square_feet": 500 + index * 150,
+                "latitude": 32.7767 + index * 0.03,
+                "longitude": -96.7970,
+                "amenities": ["Gym"] if index % 2 else ["Parking"],
+            },
+            provenance={
+                "price": "observed",
+                "bedrooms": "observed",
+                "square_feet": "observed",
+                "latitude": "observed",
+                "longitude": "observed",
+                "amenities": "observed",
+            },
+        )
+        for index in range(8)
+    ]
+    config = StudyConfig(
+        slug="commute",
+        title="Commute",
+        prompt="Choose one.",
+        city="Dallas",
+        candidate_count=4,
+        comparisons_per_participant=3,
+        random_seed=5,
+        hard_constraints={"price": {"lte": 3000}},
+        workplace={"label": "Downtown Dallas", "latitude": 32.7767, "longitude": -96.7970},
+        diversity_fields=["price", "square_feet", "distance_to_work_miles"],
+        diversity_tags={"amenities": ["gym", "parking"]},
+        display_fields=[],
+    )
+
+    package = StudyBuilder().build(config, candidates)
+
+    assert all("distance_to_work_miles" in row.fields for row in package.listings)
+    assert all(row.provenance["distance_to_work_miles"] == "derived" for row in package.listings)
+    prices = [row.fields["price"] for row in package.listings]
+    assert min(prices) == 1000
+    assert max(prices) == 2750
+    repeated = StudyBuilder().build(config, list(reversed(candidates)))
+    assert [row.id for row in package.listings] == [row.id for row in repeated.listings]
