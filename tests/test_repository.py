@@ -44,6 +44,22 @@ def test_repository_round_trips_study_and_resumes_participant(tmp_path: Path):
     assert participant.assignments == resumed.assignments
 
 
+def test_named_participant_resumes_case_insensitively_and_exports_name(tmp_path: Path):
+    repository = EvaluationRepository(f"sqlite:///{tmp_path / 'eval.db'}")
+    repository.create_schema()
+    repository.save_study(study_package())
+
+    participant = repository.start_named_participant("pilot", "  Ada   Lovelace ")
+    assignment = participant.assignments[0]
+    repository.submit_choice(participant.id, assignment.sequence, Choice.left)
+    resumed = repository.start_named_participant("pilot", "ada lovelace")
+
+    assert resumed.id == participant.id
+    assert resumed.name == "Ada Lovelace"
+    assert repository.get_progress(resumed.id).completed == 1
+    assert repository.get_raw_assignments("pilot")[0].participant_name == "Ada Lovelace"
+
+
 def test_submission_is_idempotent_and_progress_is_durable(tmp_path: Path):
     repository = EvaluationRepository(f"sqlite:///{tmp_path / 'eval.db'}")
     repository.create_schema()

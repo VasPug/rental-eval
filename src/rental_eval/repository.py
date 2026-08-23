@@ -19,7 +19,9 @@ from sqlalchemy import (
     create_engine,
     delete,
     func,
+    inspect,
     select,
+    text,
     update,
 )
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
@@ -45,6 +47,7 @@ participants = Table(
     metadata,
     Column("id", String(64), primary_key=True),
     Column("study_slug", ForeignKey("studies.slug"), nullable=False, index=True),
+    Column("participant_name", String(200), nullable=True),
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("completed_at", DateTime(timezone=True), nullable=True),
 )
@@ -66,6 +69,7 @@ assignments = Table(
 class ParticipantView(BaseModel):
     id: str
     study_slug: str
+    name: Optional[str] = None
     assignments: List[PairAssignment]
 
 
@@ -76,6 +80,7 @@ class Progress(BaseModel):
 
 class RawAssignment(BaseModel):
     participant_id: str
+    participant_name: Optional[str] = None
     sequence: int
     left_listing_id: str
     right_listing_id: str
@@ -94,6 +99,14 @@ class EvaluationRepository:
 
     def create_schema(self) -> None:
         metadata.create_all(self.engine)
+        with self.engine.begin() as connection:
+            column_names = {
+                column["name"] for column in inspect(connection).get_columns("participants")
+            }
+            if "participant_name" not in column_names:
+                connection.execute(
+                    text("ALTER TABLE participants ADD COLUMN participant_name VARCHAR(200)")
+                )
 
     def save_study(self, package: StudyPackage) -> None:
         payload = package.model_dump_json()
@@ -151,13 +164,34 @@ class EvaluationRepository:
         with self.engine.connect() as connection:
             return list(connection.execute(select(studies.c.slug).order_by(studies.c.slug)).scalars())
 
-    def start_participant(self, study_slug: str, participant_id: Optional[str] = None) -> ParticipantView:
+    def start_named_participant(self, study_slug: str, name: str) -> ParticipantView:
+        clean_name = " ".join(name.split())
+        if not clean_name:
+            raise ValueError("Participant name is required")
+        if len(clean_name) > 200:
+            raise ValueError("Participant name must be 200 characters or fewer")
+        digest = hashlib.sha256(
+            f"{study_slug}\0{clean_name.casefold()}".encode()
+        ).hexdigest()
+        return self.start_participant(
+            study_slug,
+            participant_id=digest[:32],
+            participant_name=clean_name,
+        )
+
+    def start_participant(
+        self,
+        study_slug: str,
+        participant_id: Optional[str] = None,
+        participant_name: Optional[str] = None,
+    ) -> ParticipantView:
         participant_id = participant_id or uuid.uuid4().hex
         package = self.get_study(study_slug)
         with self.engine.begin() as connection:
             participant_values = {
                 "id": participant_id,
                 "study_slug": study_slug,
+                "participant_name": participant_name,
                 "created_at": datetime.now(timezone.utc),
             }
             if connection.dialect.name == "postgresql":
@@ -169,11 +203,20 @@ class EvaluationRepository:
             else:
                 statement = participants.insert().values(participant_values)
             connection.execute(statement)
-            existing_study = connection.execute(
-                select(participants.c.study_slug).where(participants.c.id == participant_id)
-            ).scalar_one()
+            existing_study, stored_name = connection.execute(
+                select(participants.c.study_slug, participants.c.participant_name).where(
+                    participants.c.id == participant_id
+                )
+            ).one()
             if existing_study != study_slug:
                 raise ValueError("Participant token belongs to another study")
+            if participant_name and stored_name is None:
+                connection.execute(
+                    update(participants)
+                    .where(participants.c.id == participant_id)
+                    .values(participant_name=participant_name)
+                )
+                stored_name = participant_name
             digest = hashlib.sha256(participant_id.encode("utf-8")).digest()
             participant_seed = package.config.random_seed + int.from_bytes(digest[:4], "big")
             pairs = PairSelectionFactory.create("balanced").select(
@@ -214,7 +257,12 @@ class EvaluationRepository:
                 .order_by(assignments.c.sequence)
             ).mappings()
             pair_views = [PairAssignment.model_validate(row) for row in rows]
-        return ParticipantView(id=participant_id, study_slug=study_slug, assignments=pair_views)
+        return ParticipantView(
+            id=participant_id,
+            study_slug=study_slug,
+            name=stored_name,
+            assignments=pair_views,
+        )
 
     def submit_choice(self, participant_id: str, sequence: int, choice: Choice) -> None:
         choice_value = choice.value if isinstance(choice, Choice) else Choice(choice).value
@@ -311,6 +359,7 @@ class EvaluationRepository:
             rows = connection.execute(
                 select(
                     assignments.c.participant_id,
+                    participants.c.participant_name,
                     assignments.c.sequence,
                     assignments.c.left_listing_id,
                     assignments.c.right_listing_id,

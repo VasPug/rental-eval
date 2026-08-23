@@ -3,11 +3,11 @@ from __future__ import annotations
 import hmac
 import json
 import os
-import uuid
 from typing import Optional
 
 import pandas as pd
 import streamlit as st
+from sqlalchemy.exc import SQLAlchemyError
 
 from rental_eval.models import Choice, RentalListing, StudyPackage
 from rental_eval.presentation import display_rows
@@ -65,15 +65,67 @@ def render_personal_results(repo: EvaluationRepository, package: StudyPackage, p
     st.caption("This ranking is estimated from your pairwise choices and may contain uncertainty.")
 
 
-def render_participant(repo: EvaluationRepository) -> None:
-    study_slugs = repo.list_studies()
-    if not study_slugs:
-        st.info("No study has been loaded yet. Use the researcher page or CLI to load one.")
-        return
+def start_named_session(
+    repo: EvaluationRepository,
+    study_slug: str,
+    participant_name: str,
+) -> None:
+    participant = repo.start_named_participant(study_slug, participant_name)
+    progress = repo.get_progress(participant.id)
+    st.session_state["participant_id"] = participant.id
+    st.session_state["participant_name"] = participant.name
+    st.session_state["participant_study_slug"] = study_slug
+    st.session_state["participant_assignments"] = participant.assignments
+    st.session_state["comparison_index"] = progress.completed
+    st.query_params["study"] = study_slug
+    st.query_params.pop("p", None)
 
+
+def clear_named_session() -> None:
+    for key in (
+        "participant_id",
+        "participant_name",
+        "participant_study_slug",
+        "participant_assignments",
+        "comparison_index",
+        "save_error",
+    ):
+        st.session_state.pop(key, None)
+
+
+def save_choice(
+    repo: EvaluationRepository,
+    participant_id: str,
+    sequence: int,
+    choice: Choice,
+) -> None:
+    try:
+        repo.submit_choice(participant_id, sequence, choice)
+    except (SQLAlchemyError, ValueError, KeyError):
+        st.session_state["save_error"] = (
+            "That choice could not be saved. Please check your connection and try again."
+        )
+        return
+    st.session_state.pop("save_error", None)
+    st.session_state["comparison_index"] += 1
+
+
+def render_participant(repo: EvaluationRepository) -> None:
     requested_slug = st.query_params.get("study")
-    study_slug = requested_slug if requested_slug in study_slugs else study_slugs[0]
-    package = repo.get_study(study_slug)
+    cached_package = st.session_state.get("study_package")
+    if cached_package is not None and (
+        requested_slug is None or cached_package.slug == requested_slug
+    ):
+        package = cached_package
+        study_slug = package.slug
+    else:
+        study_slugs = repo.list_studies()
+        if not study_slugs:
+            st.info("No study has been loaded yet. Use the researcher page or CLI to load one.")
+            return
+        study_slug = requested_slug if requested_slug in study_slugs else study_slugs[0]
+        package = repo.get_study(study_slug)
+        st.session_state["study_package"] = package
     st.title(package.title)
     st.markdown(package.prompt)
     st.caption(
@@ -81,25 +133,46 @@ def render_participant(repo: EvaluationRepository) -> None:
         "There is no typing and no objectively correct answer."
     )
 
-    participant_id = st.query_params.get("p") or st.session_state.get("participant_id")
-    if not participant_id:
-        if st.button("Start comparing", type="primary", use_container_width=True):
-            participant_id = uuid.uuid4().hex
-            repo.start_participant(study_slug, participant_id)
-            st.session_state["participant_id"] = participant_id
-            st.query_params["study"] = study_slug
-            st.query_params["p"] = participant_id
-            st.rerun()
+    participant_id = st.session_state.get("participant_id")
+    participant_study_slug = st.session_state.get("participant_study_slug")
+    if not participant_id or participant_study_slug != study_slug:
+        with st.form("participant_name_form"):
+            participant_name = st.text_input(
+                "Your name",
+                max_chars=200,
+                help="Use the same name later to resume your saved comparisons.",
+            )
+            submitted = st.form_submit_button("Continue", type="primary", use_container_width=True)
+        st.caption("Please use a name that is unique within this study.")
+        if submitted:
+            if participant_name.strip():
+                start_named_session(repo, study_slug, participant_name)
+                st.rerun()
+            else:
+                st.error("Enter your name to continue.")
         return
 
-    participant = repo.start_participant(study_slug, participant_id)
-    st.session_state["participant_id"] = participant.id
-    current = repo.next_assignment(participant.id)
-    progress = repo.get_progress(participant.id)
-    st.progress(progress.completed / progress.total, text=f"{progress.completed} of {progress.total}")
-    if current is None:
-        render_personal_results(repo, package, participant.id)
+    assignments = st.session_state["participant_assignments"]
+    comparison_index = st.session_state["comparison_index"]
+    participant_name = st.session_state["participant_name"]
+    identity_column, switch_column = st.columns([4, 1])
+    identity_column.caption(f"Labeling as {participant_name}")
+    switch_column.button(
+        "Switch person",
+        on_click=clear_named_session,
+        use_container_width=True,
+    )
+    st.progress(
+        comparison_index / len(assignments),
+        text=f"{comparison_index} of {len(assignments)}",
+    )
+    if comparison_index >= len(assignments):
+        render_personal_results(repo, package, participant_id)
         return
+    current = assignments[comparison_index]
+
+    if st.session_state.get("save_error"):
+        st.error(st.session_state["save_error"])
 
     listing_map = {listing.id: listing for listing in package.listings}
     left_column, right_column = st.columns(2)
@@ -109,19 +182,29 @@ def render_participant(repo: EvaluationRepository) -> None:
         render_listing(listing_map[current.right_listing_id], package, "B")
 
     left_button, right_button, abstain_button = st.columns([2, 2, 1.4])
-    choice = None
     with left_button:
-        if st.button("Choose option A", type="primary", use_container_width=True):
-            choice = Choice.left
+        st.button(
+            "Choose option A",
+            type="primary",
+            use_container_width=True,
+            on_click=save_choice,
+            args=(repo, participant_id, current.sequence, Choice.left),
+        )
     with right_button:
-        if st.button("Choose option B", type="primary", use_container_width=True):
-            choice = Choice.right
+        st.button(
+            "Choose option B",
+            type="primary",
+            use_container_width=True,
+            on_click=save_choice,
+            args=(repo, participant_id, current.sequence, Choice.right),
+        )
     with abstain_button:
-        if st.button("Can't decide", use_container_width=True):
-            choice = Choice.cannot_decide
-    if choice is not None:
-        repo.submit_choice(participant.id, current.sequence, choice)
-        st.rerun()
+        st.button(
+            "Can't decide",
+            use_container_width=True,
+            on_click=save_choice,
+            args=(repo, participant_id, current.sequence, Choice.cannot_decide),
+        )
 
 
 def render_researcher(repo: EvaluationRepository) -> None:

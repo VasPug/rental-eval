@@ -36,28 +36,32 @@ def test_participant_flow_has_click_only_choices(tmp_path: Path, monkeypatch):
     app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"))
     app.run()
     assert not app.exception
-    assert app.button[0].label == "Start comparing"
+    assert app.text_input[0].label == "Your name"
+    assert app.button[0].label == "Continue"
 
+    app.text_input[0].input("Ada Lovelace")
     app.button[0].click().run()
     assert not app.exception
-    assert [button.label for button in app.button] == [
+    assert [button.label for button in app.button][-3:] == [
         "Choose option A",
         "Choose option B",
         "Can't decide",
     ]
 
-    app.button[0].click().run()
+    app.button[1].click().run()
     assert not app.exception
     assert "complete" in app.success[0].value.lower()
     participant_id = repository.participant_ids("pilot")[0]
     raw = repository.get_raw_assignments("pilot")
     assert len(raw) == 1
     assert raw[0].participant_id == participant_id
+    assert raw[0].participant_name == "Ada Lovelace"
 
     resumed = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"))
     resumed.query_params["study"] = "pilot"
-    resumed.query_params["p"] = participant_id
     resumed.run()
+    resumed.text_input[0].input("ada lovelace")
+    resumed.button[0].click().run()
     assert not resumed.exception
     assert "complete" in resumed.success[0].value.lower()
 
