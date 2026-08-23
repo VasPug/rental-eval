@@ -1,2 +1,2 @@
+# Reinstall the local package on Streamlit Cloud deployments.
 -e .
-
