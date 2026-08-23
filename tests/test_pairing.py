@@ -26,3 +26,15 @@ def test_balanced_selector_rejects_more_than_unique_pairs():
     else:
         raise AssertionError("Expected comparison-count validation")
 
+
+def test_balanced_selector_keeps_listing_exposure_near_regular():
+    pairs = PairSelectionFactory.create("balanced").select(
+        [str(index) for index in range(20)], count=40, seed=42
+    )
+    exposure = Counter(
+        listing_id
+        for pair in pairs
+        for listing_id in (pair.left_listing_id, pair.right_listing_id)
+    )
+
+    assert max(exposure.values()) - min(exposure.values()) <= 1

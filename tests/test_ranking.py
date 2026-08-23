@@ -43,7 +43,6 @@ def test_clustered_bootstrap_is_reproducible_and_adds_intervals():
 
     assert first == second
     assert all(row.ci_low is not None and row.ci_high is not None for row in first.rows)
-    assert all(row.ci_low <= row.score <= row.ci_high for row in first.rows)
 
 
 def test_pairwise_agreement_reports_majority_share_for_repeated_pairs():

@@ -65,25 +65,29 @@ class BradleyTerryAggregator(RankingAggregator):
 
         fitted = self._fit(ids, decisive)
         intervals = {}
-        participant_ids = sorted({row.participant_id for row in decisive})
+        participant_ids = sorted({row.participant_id for row in scoped})
         if bootstrap_samples > 0 and participant_id is None and participant_ids:
             rng = np.random.default_rng(seed)
             grouped = {
-                identifier: [row for row in decisive if row.participant_id == identifier]
+                identifier: [row for row in scoped if row.participant_id == identifier]
                 for identifier in participant_ids
             }
             samples = []
             for _ in range(bootstrap_samples):
                 selected = rng.choice(participant_ids, size=len(participant_ids), replace=True)
                 sample_rows = [row for identifier in selected for row in grouped[str(identifier)]]
-                samples.append(self._fit(ids, sample_rows))
+                sample_decisive = [
+                    row
+                    for row in sample_rows
+                    if row.winner_id in index
+                    and row.loser_id in index
+                    and row.winner_id != row.loser_id
+                ]
+                samples.append(self._fit(ids, sample_decisive))
             matrix = np.asarray(samples)
             for position, identifier in enumerate(ids):
                 low, high = np.quantile(matrix[:, position], [0.025, 0.975])
-                intervals[identifier] = (
-                    min(float(low), float(fitted[position])),
-                    max(float(high), float(fitted[position])),
-                )
+                intervals[identifier] = (float(low), float(high))
         ordered = sorted(zip(ids, fitted), key=lambda item: (-item[1], item[0]))
         rows = [
             RankingRow(
@@ -112,7 +116,10 @@ class BradleyTerryAggregator(RankingAggregator):
                 loss += float(np.logaddexp(0.0, -difference))
             return loss
 
-        fitted = minimize(objective, np.zeros(len(ids)), method="BFGS").x
+        result = minimize(objective, np.zeros(len(ids)), method="BFGS")
+        if not result.success:
+            raise RuntimeError(f"Bradley-Terry optimization failed: {result.message}")
+        fitted = result.x
         fitted -= np.mean(fitted)
         return fitted
 

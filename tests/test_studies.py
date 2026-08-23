@@ -26,7 +26,7 @@ def test_builder_filters_before_sampling_and_is_reproducible():
         prompt="Choose the better home for a couple working remotely.",
         city="Austin",
         candidate_count=2,
-        comparisons_per_participant=2,
+        comparisons_per_participant=1,
         random_seed=7,
         hard_constraints={"price": {"lte": 2000}, "bedrooms": {"gte": 2}},
         display_fields=[FieldDefinition(key="price", label="Monthly rent", kind=FieldKind.currency)],
@@ -59,3 +59,51 @@ def test_builder_rejects_too_few_feasible_listings():
     else:
         raise AssertionError("Expected an explicit feasibility error")
 
+
+def test_config_rejects_disconnected_or_impossible_comparison_counts():
+    common = {
+        "slug": "pilot",
+        "title": "Pilot",
+        "prompt": "Choose one.",
+        "city": "Austin",
+        "candidate_count": 4,
+        "display_fields": [],
+    }
+    for comparison_count in (0, 2, 7):
+        try:
+            StudyConfig(**common, comparisons_per_participant=comparison_count)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"Expected {comparison_count} comparisons to be rejected")
+
+
+def test_package_rejects_duplicate_or_wrong_count_listings():
+    config = StudyConfig(
+        slug="pilot",
+        title="Pilot",
+        prompt="Choose one.",
+        city="Austin",
+        candidate_count=2,
+        comparisons_per_participant=1,
+        display_fields=[],
+    )
+    one = listing("a", "Austin", 1600, 2)
+    try:
+        from datetime import datetime, timezone
+
+        from rental_eval.models import StudyPackage
+
+        StudyPackage(
+            slug="pilot",
+            title="Pilot",
+            prompt="Choose one.",
+            city="Austin",
+            created_at=datetime.now(timezone.utc),
+            config=config,
+            listings=[one, one],
+        )
+    except ValueError as exc:
+        assert "unique" in str(exc).lower()
+    else:
+        raise AssertionError("Expected duplicate listings to be rejected")

@@ -4,7 +4,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class FieldKind(str, Enum):
@@ -52,6 +52,17 @@ class StudyConfig(BaseModel):
             raise ValueError("candidate_count must be at least 2")
         return value
 
+    @model_validator(mode="after")
+    def comparison_count_must_form_connected_unique_pairs(self) -> StudyConfig:
+        minimum = self.candidate_count - 1
+        maximum = self.candidate_count * (self.candidate_count - 1) // 2
+        if not minimum <= self.comparisons_per_participant <= maximum:
+            raise ValueError(
+                "comparisons_per_participant must be between "
+                f"{minimum} and {maximum} for {self.candidate_count} candidates"
+            )
+        return self
+
 
 class PairAssignment(BaseModel):
     sequence: int
@@ -72,9 +83,25 @@ class StudyPackage(BaseModel):
     config: StudyConfig
     listings: List[RentalListing]
 
+    @model_validator(mode="after")
+    def package_must_match_config(self) -> StudyPackage:
+        if self.schema_version != "1.0":
+            raise ValueError(f"Unsupported study schema version: {self.schema_version}")
+        if self.slug != self.config.slug:
+            raise ValueError("Study slug must match config slug")
+        if self.city.casefold() != self.config.city.casefold():
+            raise ValueError("Study city must match config city")
+        if len(self.listings) != self.config.candidate_count:
+            raise ValueError("Study listing count must equal config candidate_count")
+        listing_ids = [listing.id for listing in self.listings]
+        if len(set(listing_ids)) != len(listing_ids):
+            raise ValueError("Study listing IDs must be unique")
+        if any(listing.city.casefold() != self.city.casefold() for listing in self.listings):
+            raise ValueError("Every study listing must match the study city")
+        return self
+
 
 class Choice(str, Enum):
     left = "left"
     right = "right"
     cannot_decide = "cannot_decide"
-

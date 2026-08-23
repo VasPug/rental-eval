@@ -45,3 +45,28 @@ def test_participant_flow_has_click_only_choices(tmp_path: Path, monkeypatch):
         "Choose option B",
         "Can't decide",
     ]
+
+    app.button[0].click().run()
+    assert not app.exception
+    assert "complete" in app.success[0].value.lower()
+    participant_id = repository.participant_ids("pilot")[0]
+    raw = repository.get_raw_assignments("pilot")
+    assert len(raw) == 1
+    assert raw[0].participant_id == participant_id
+
+    resumed = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"))
+    resumed.query_params["study"] = "pilot"
+    resumed.query_params["p"] = participant_id
+    resumed.run()
+    assert not resumed.exception
+    assert "complete" in resumed.success[0].value.lower()
+
+
+def test_app_refuses_to_collect_without_durable_database_configuration(monkeypatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
+    app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"))
+    app.run()
+
+    assert not app.exception
+    assert "DATABASE_URL" in app.error[0].value

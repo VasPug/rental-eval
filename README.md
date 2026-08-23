@@ -67,7 +67,7 @@ Open the participant URL shown by Streamlit. Add `?admin=1` to open the password
 
 5. Share `https://your-app.streamlit.app/?study=dallas-remote-couple-v1` with participants. Keep the `?admin=1` researcher URL and password private.
 
-The app stores no names or email addresses. Anonymous participant tokens, pair assignments, choices, and timestamps are stored in PostgreSQL. Raw judgments remain the source of truth; rankings can always be regenerated.
+The app stores no names or email addresses. Anonymous participant tokens, pair assignments, choices, and timestamps are stored in PostgreSQL. Raw judgments remain the source of truth; rankings can always be regenerated. The deployed app deliberately refuses to start without `DATABASE_URL`; it never silently falls back to ephemeral storage.
 
 ## Commands
 

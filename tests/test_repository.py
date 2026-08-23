@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from rental_eval.models import Choice, FieldDefinition, FieldKind, RentalListing, StudyConfig
@@ -89,3 +90,53 @@ def test_cannot_decide_becomes_abstention(tmp_path: Path):
     assert judgment.winner_id is None
     assert judgment.loser_id is None
 
+
+def test_concurrent_session_starts_are_idempotent(tmp_path: Path):
+    repository = EvaluationRepository(f"sqlite:///{tmp_path / 'eval.db'}")
+    repository.create_schema()
+    repository.save_study(study_package())
+
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        results = list(
+            executor.map(
+                lambda _: repository.start_participant("pilot", participant_id="person-1"),
+                range(8),
+            )
+        )
+
+    assert {result.id for result in results} == {"person-1"}
+    assert all(len(result.assignments) == 3 for result in results)
+
+
+def test_concurrent_identical_submissions_are_idempotent(tmp_path: Path):
+    repository = EvaluationRepository(f"sqlite:///{tmp_path / 'eval.db'}")
+    repository.create_schema()
+    repository.save_study(study_package())
+    assignment = repository.start_participant("pilot", participant_id="person-1").assignments[0]
+
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        list(
+            executor.map(
+                lambda _: repository.submit_choice("person-1", assignment.sequence, Choice.left),
+                range(8),
+            )
+        )
+
+    assert repository.get_progress("person-1").completed == 1
+
+
+def test_raw_assignments_preserve_orientation_choice_sequence_and_time(tmp_path: Path):
+    repository = EvaluationRepository(f"sqlite:///{tmp_path / 'eval.db'}")
+    repository.create_schema()
+    repository.save_study(study_package())
+    assignment = repository.start_participant("pilot", participant_id="person-1").assignments[0]
+    repository.submit_choice("person-1", assignment.sequence, Choice.left)
+
+    raw = repository.get_raw_assignments("pilot")
+
+    assert raw[0].participant_id == "person-1"
+    assert raw[0].sequence == assignment.sequence
+    assert raw[0].left_listing_id == assignment.left_listing_id
+    assert raw[0].right_listing_id == assignment.right_listing_id
+    assert raw[0].choice == Choice.left
+    assert raw[0].answered_at is not None

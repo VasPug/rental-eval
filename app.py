@@ -189,15 +189,7 @@ def render_researcher(repo: EvaluationRepository) -> None:
         ranking_rows = []
         st.info("No judgments have been submitted yet.")
 
-    raw_rows = [
-        {
-            "participant_id": row.participant_id,
-            "winner_id": row.winner_id,
-            "loser_id": row.loser_id,
-            "abstained": row.winner_id is None,
-        }
-        for row in judgments
-    ]
+    raw_rows = [row.model_dump(mode="json") for row in repo.get_raw_assignments(slug)]
     st.download_button(
         "Download raw judgments (CSV)",
         pd.DataFrame(raw_rows).to_csv(index=False),
@@ -225,7 +217,13 @@ def main() -> None:
         """,
         unsafe_allow_html=True,
     )
-    database_url = _secret("DATABASE_URL", "sqlite:///rental_eval.db")
+    database_url = _secret("DATABASE_URL")
+    if not database_url:
+        st.error(
+            "DATABASE_URL is required. Use a Neon/PostgreSQL URL for deployed studies "
+            "or set an explicit SQLite URL for local development."
+        )
+        st.stop()
     repo = repository(database_url)
     if st.query_params.get("admin") == "1":
         render_researcher(repo)

@@ -82,15 +82,13 @@ def export_results(
     repository = EvaluationRepository(database_url)
     rows = [
         {
-            "participant_id": judgment.participant_id,
-            "winner_id": judgment.winner_id,
-            "loser_id": judgment.loser_id,
+            **assignment.model_dump(mode="json"),
         }
-        for judgment in repository.get_judgments(study_slug)
+        for assignment in repository.get_raw_assignments(study_slug)
     ]
     output_json.parent.mkdir(parents=True, exist_ok=True)
     output_json.write_text(json.dumps(rows, indent=2), encoding="utf-8")
-    typer.echo(f"Exported {len(rows)} judgments")
+    typer.echo(f"Exported {len(rows)} raw assignments")
 
 
 if __name__ == "__main__":

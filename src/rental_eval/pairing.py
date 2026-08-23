@@ -30,9 +30,26 @@ class BalancedPairSelector(PairSelector):
         for index in range(len(visit_order) - 1):
             edges.append(tuple(sorted((visit_order[index], visit_order[index + 1]))))
 
+        degree = {identifier: 0 for identifier in ids}
+        for first, second in edges:
+            degree[first] += 1
+            degree[second] += 1
         remaining = [pair for pair in itertools.combinations(ids, 2) if pair not in edges]
-        rng.shuffle(remaining)
-        chosen = (edges + remaining)[:count]
+        tie_breaker = {pair: rng.random() for pair in remaining}
+        chosen = list(edges)
+        while len(chosen) < count:
+            best = min(
+                remaining,
+                key=lambda pair: (
+                    max(degree[pair[0]], degree[pair[1]]),
+                    degree[pair[0]] + degree[pair[1]],
+                    tie_breaker[pair],
+                ),
+            )
+            remaining.remove(best)
+            chosen.append(best)
+            degree[best[0]] += 1
+            degree[best[1]] += 1
 
         side_balance = {identifier: 0 for identifier in ids}
         assignments: List[PairAssignment] = []
@@ -57,4 +74,3 @@ class PairSelectionFactory:
         if name.casefold() == "balanced":
             return BalancedPairSelector()
         raise ValueError(f"Unknown pair-selection strategy: {name}")
-

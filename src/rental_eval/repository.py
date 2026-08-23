@@ -21,6 +21,8 @@ from sqlalchemy import (
     select,
     update,
 )
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Engine
 
 from .models import Choice, PairAssignment, StudyPackage
@@ -71,6 +73,15 @@ class Progress(BaseModel):
     total: int
 
 
+class RawAssignment(BaseModel):
+    participant_id: str
+    sequence: int
+    left_listing_id: str
+    right_listing_id: str
+    choice: Choice
+    answered_at: datetime
+
+
 class EvaluationRepository:
     def __init__(self, database_url: str):
         connect_args = {"check_same_thread": False} if database_url.startswith("sqlite") else {}
@@ -118,38 +129,54 @@ class EvaluationRepository:
         participant_id = participant_id or uuid.uuid4().hex
         package = self.get_study(study_slug)
         with self.engine.begin() as connection:
+            participant_values = {
+                "id": participant_id,
+                "study_slug": study_slug,
+                "created_at": datetime.now(timezone.utc),
+            }
+            if connection.dialect.name == "postgresql":
+                statement = postgresql_insert(participants).values(participant_values)
+                statement = statement.on_conflict_do_nothing(index_elements=[participants.c.id])
+            elif connection.dialect.name == "sqlite":
+                statement = sqlite_insert(participants).values(participant_values)
+                statement = statement.on_conflict_do_nothing(index_elements=[participants.c.id])
+            else:
+                statement = participants.insert().values(participant_values)
+            connection.execute(statement)
             existing_study = connection.execute(
                 select(participants.c.study_slug).where(participants.c.id == participant_id)
-            ).scalar_one_or_none()
-            if existing_study is not None and existing_study != study_slug:
+            ).scalar_one()
+            if existing_study != study_slug:
                 raise ValueError("Participant token belongs to another study")
-            if existing_study is None:
-                connection.execute(
-                    participants.insert().values(
-                        id=participant_id,
-                        study_slug=study_slug,
-                        created_at=datetime.now(timezone.utc),
-                    )
+            digest = hashlib.sha256(participant_id.encode("utf-8")).digest()
+            participant_seed = package.config.random_seed + int.from_bytes(digest[:4], "big")
+            pairs = PairSelectionFactory.create("balanced").select(
+                [listing.id for listing in package.listings],
+                package.config.comparisons_per_participant,
+                participant_seed,
+            )
+            assignment_values = [
+                {
+                    "participant_id": participant_id,
+                    "sequence": pair.sequence,
+                    "left_listing_id": pair.left_listing_id,
+                    "right_listing_id": pair.right_listing_id,
+                }
+                for pair in pairs
+            ]
+            if connection.dialect.name == "postgresql":
+                assignment_statement = postgresql_insert(assignments).values(assignment_values)
+                assignment_statement = assignment_statement.on_conflict_do_nothing(
+                    index_elements=[assignments.c.participant_id, assignments.c.sequence]
                 )
-                digest = hashlib.sha256(participant_id.encode("utf-8")).digest()
-                participant_seed = package.config.random_seed + int.from_bytes(digest[:4], "big")
-                pairs = PairSelectionFactory.create("balanced").select(
-                    [listing.id for listing in package.listings],
-                    package.config.comparisons_per_participant,
-                    participant_seed,
+            elif connection.dialect.name == "sqlite":
+                assignment_statement = sqlite_insert(assignments).values(assignment_values)
+                assignment_statement = assignment_statement.on_conflict_do_nothing(
+                    index_elements=[assignments.c.participant_id, assignments.c.sequence]
                 )
-                connection.execute(
-                    assignments.insert(),
-                    [
-                        {
-                            "participant_id": participant_id,
-                            "sequence": pair.sequence,
-                            "left_listing_id": pair.left_listing_id,
-                            "right_listing_id": pair.right_listing_id,
-                        }
-                        for pair in pairs
-                    ],
-                )
+            else:
+                assignment_statement = assignments.insert().values(assignment_values)
+            connection.execute(assignment_statement)
 
             rows = connection.execute(
                 select(
@@ -166,16 +193,6 @@ class EvaluationRepository:
     def submit_choice(self, participant_id: str, sequence: int, choice: Choice) -> None:
         choice_value = choice.value if isinstance(choice, Choice) else Choice(choice).value
         with self.engine.begin() as connection:
-            row = connection.execute(
-                select(assignments.c.choice).where(
-                    assignments.c.participant_id == participant_id,
-                    assignments.c.sequence == sequence,
-                )
-            ).scalar_one_or_none()
-            if row is not None:
-                if row == choice_value:
-                    return
-                raise ValueError("This comparison was already answered")
             result = connection.execute(
                 update(assignments)
                 .where(
@@ -186,6 +203,16 @@ class EvaluationRepository:
                 .values(choice=choice_value, answered_at=datetime.now(timezone.utc))
             )
             if result.rowcount != 1:
+                stored_choice = connection.execute(
+                    select(assignments.c.choice).where(
+                        assignments.c.participant_id == participant_id,
+                        assignments.c.sequence == sequence,
+                    )
+                ).scalar_one_or_none()
+                if stored_choice == choice_value:
+                    return
+                if stored_choice is not None:
+                    raise ValueError("This comparison was already answered")
                 raise KeyError("Unknown participant comparison")
             remaining = connection.execute(
                 select(func.count())
@@ -252,6 +279,23 @@ class EvaluationRepository:
                     )
                 )
         return judgments
+
+    def get_raw_assignments(self, study_slug: str) -> List[RawAssignment]:
+        with self.engine.connect() as connection:
+            rows = connection.execute(
+                select(
+                    assignments.c.participant_id,
+                    assignments.c.sequence,
+                    assignments.c.left_listing_id,
+                    assignments.c.right_listing_id,
+                    assignments.c.choice,
+                    assignments.c.answered_at,
+                )
+                .select_from(assignments.join(participants))
+                .where(participants.c.study_slug == study_slug, assignments.c.choice.is_not(None))
+                .order_by(assignments.c.participant_id, assignments.c.sequence)
+            ).mappings()
+            return [RawAssignment.model_validate(row) for row in rows]
 
     def participant_ids(self, study_slug: str) -> List[str]:
         with self.engine.connect() as connection:
